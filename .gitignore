@@ -1,0 +1,13 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+build_windows/
+scan_out/
+*.zip
+
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
