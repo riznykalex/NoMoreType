@@ -55,6 +55,41 @@ def similarity_label(distance: float) -> str:
     return "віддалено"
 
 
+def similarity_grade(distance: float) -> int:
+    """Map ranking distance to a 9-level scale, 9 being the closest match."""
+    if distance <= 0.05:
+        return 9
+    if distance <= 0.075:
+        return 8
+    if distance <= 0.10:
+        return 7
+    if distance <= 0.125:
+        return 6
+    if distance <= 0.15:
+        return 5
+    if distance <= 0.175:
+        return 4
+    if distance <= 0.20:
+        return 3
+    if distance <= 0.225:
+        return 2
+    return 1
+
+
+def similarity_colors() -> tuple[str, ...]:
+    return (
+        "#b71c1c",
+        "#c62828",
+        "#ef5350",
+        "#fb8c00",
+        "#ff9800",
+        "#fbc02d",
+        "#66bb6a",
+        "#43a047",
+        "#2e7d32",
+    )
+
+
 def license_tag(value: Any) -> str:
     text = str(value or "").strip()
     if not text:

@@ -349,7 +349,7 @@ class LetterBaseBuilderWindow:
         on_complete: Callable[[], None] | None = None,
     ) -> None:
         self.window = tk.Toplevel(parent)
-        self.window.title("Побудова баз літер")
+        self.window.title("Бібліотека шрифтів")
         self.window.geometry("900x760")
         self.window.minsize(760, 620)
         self.output_queue: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -421,6 +421,8 @@ class LetterBaseBuilderWindow:
         controls = ttk.Frame(main)
         controls.pack(fill="x", pady=8)
         self.selection_buttons.extend([
+            ttk.Button(controls, text="Рекомендовані", command=self._select_recommended),
+            ttk.Button(controls, text="Усі", command=self._select_all_characters),
             ttk.Button(controls, text="Усі великі", command=self._select_upper),
             ttk.Button(controls, text="Усі малі", command=self._select_lower),
             ttk.Button(controls, text="Зняти вибір", command=self._clear_selection),
@@ -535,6 +537,15 @@ class LetterBaseBuilderWindow:
     def _select_lower(self) -> None:
         for letter in CYRILLIC_LOWERCASE:
             self.letter_vars[letter].set(True)
+
+    def _select_recommended(self) -> None:
+        recommended = {"Ж", "Я", "Ф"}
+        for letter, variable in self.letter_vars.items():
+            variable.set(letter in recommended)
+
+    def _select_all_characters(self) -> None:
+        for variable in self.letter_vars.values():
+            variable.set(True)
 
     def _clear_selection(self) -> None:
         for variable in self.letter_vars.values():

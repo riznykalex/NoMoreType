@@ -25,6 +25,8 @@ from image_search import (
     license_tag,
     normalize_query_crop,
     rank_matches,
+    similarity_colors,
+    similarity_grade,
     similarity_label,
 )
 
@@ -93,6 +95,12 @@ class ImageSearchWindow:
         self.angle_scale.pack(side="left")
         ttk.Label(top, textvariable=self.angle_var).pack(side="left", padx=(4, 0))
         ttk.Label(top, text="°").pack(side="left")
+        self.character_button = ttk.Button(
+            top,
+            text="Символ: не обрано",
+            command=lambda: self._open_builder(self.current_character),
+        )
+        self.character_button.pack(side="left", padx=(12, 0))
         self.compare_button = ttk.Button(
             top, text="Знайти", command=self._search, state="disabled"
         )
@@ -111,25 +119,6 @@ class ImageSearchWindow:
             wraplength=650,
             justify="left",
         ).pack(side="left", fill="x", expand=True)
-
-        character_frame = ttk.LabelFrame(main, text="Ваш символ", padding=6)
-        character_frame.pack(fill="x", pady=(0, 6))
-        presets = ttk.Frame(character_frame)
-        presets.pack(fill="x")
-        ttk.Button(
-            presets, text="Рекомендовані", command=lambda: self._show_character_preset("recommended")
-        ).pack(side="left")
-        ttk.Button(
-            presets, text="Усі", command=lambda: self._show_character_preset("all")
-        ).pack(side="left", padx=(6, 0))
-        ttk.Button(
-            presets, text="Зняти вибір", command=self._clear_character_selection
-        ).pack(side="left", padx=(6, 0))
-        self.character_grid = ttk.Frame(character_frame)
-        self.character_grid.pack(fill="x", pady=(6, 0))
-        self.character_buttons: dict[str, ttk.Button] = {}
-        self.character_preset = "all"
-        self._build_character_grid()
 
         self.status_var = tk.StringVar(value="Завантажте зображення, оберіть символ і натисніть «Знайти».")
         ttk.Label(main, textvariable=self.status_var, wraplength=1080).pack(
@@ -204,100 +193,37 @@ class ImageSearchWindow:
             state="disabled",
         )
         self.show_font_button.pack(anchor="w", pady=(4, 0))
-        preview_frame = ttk.LabelFrame(right, text="Перевірка текстом", padding=4)
-        preview_frame.pack(fill="x", pady=(6, 0))
-        preview_top = ttk.Frame(preview_frame)
-        preview_top.pack(fill="x")
-        ttk.Label(preview_top, text="Текст").pack(side="left")
-        self.preview_text_var = tk.StringVar(value="Привіт")
-        ttk.Entry(preview_top, textvariable=self.preview_text_var, width=18).pack(
-            side="left", fill="x", expand=True, padx=(6, 8)
+        action_buttons = ttk.Frame(right)
+        action_buttons.pack(fill="x", pady=(4, 0))
+        self.open_font_button = ttk.Button(
+            action_buttons,
+            text="Відкрити шрифт",
+            command=self._open_selected_font,
+            state="disabled",
         )
-        self.preview_text_var.trace_add("write", lambda *_: self._update_text_preview())
-        self.preview_size_var = tk.IntVar(value=32)
-        ttk.Scale(
-            preview_top, from_=12, to=72, orient="horizontal",
-            variable=self.preview_size_var, length=100,
-            command=lambda _value: self._update_text_preview(),
-        ).pack(side="left")
-        self.preview_canvas = tk.Canvas(
-            preview_frame, height=72, background="#ffffff", highlightthickness=1,
-            highlightbackground="#cccccc",
+        self.open_font_button.pack(side="left")
+        self.text_preview_button = ttk.Button(
+            action_buttons,
+            text="Перевірити текстом",
+            command=self._open_text_preview,
+            state="disabled",
         )
-        self.preview_canvas.pack(fill="x", pady=(6, 0))
+        self.text_preview_button.pack(side="left", padx=(6, 0))
+
+        scale_frame = ttk.Frame(right)
+        scale_frame.pack(fill="x", pady=(6, 0))
+        ttk.Label(scale_frame, text="Схожість").pack(anchor="w")
+        self.similarity_scale = tk.Canvas(
+            scale_frame,
+            height=18,
+            background="#ffffff",
+            highlightthickness=0,
+        )
+        self.similarity_scale.pack(fill="x", pady=(2, 0))
+        self.similarity_scale.bind("<Configure>", lambda _event: self._draw_similarity_scale())
         self.preview_photo: ImageTk.PhotoImage | None = None
         self.preview_font_path: Path | None = None
         self.preview_face_index = 0
-        self.window.bind("<Configure>", lambda _event: self._update_text_preview())
-
-    def _build_character_grid(self) -> None:
-        groups = (
-            ("Великі літери", CYRILLIC_UPPERCASE),
-            ("Малі літери", CYRILLIC_LOWERCASE),
-            ("Цифри", tuple("0123456789")),
-        )
-        recommended = {"Ж", "Я", "Ф"}
-        for group_row, (title, letters) in enumerate(groups):
-            ttk.Label(
-                self.character_grid, text=title
-            ).grid(row=group_row * 2, column=0, columnspan=12, sticky="w", pady=(2, 1))
-            for index, letter in enumerate(letters):
-                row = group_row * 2 + 1
-                column = index
-                button = tk.Button(
-                    self.character_grid,
-                    text=letter,
-                    width=3,
-                    relief="flat",
-                    borderwidth=1,
-                    background="#ffffff",
-                    foreground="#111111",
-                    activebackground="#dff4e5",
-                    command=lambda character=letter: self._select_character(character),
-                )
-                button.grid(row=row, column=column, padx=1, pady=1)
-                self.character_buttons[letter] = button
-                button.recommended = letter in recommended
-
-    def _show_character_preset(self, preset: str) -> None:
-        self.character_preset = preset
-        recommended = {"Ж", "Я", "Ф"}
-        for letter, button in self.character_buttons.items():
-            visible = preset == "all" or letter in recommended
-            if visible:
-                button.grid()
-            else:
-                button.grid_remove()
-
-    def _clear_character_selection(self) -> None:
-        self.letter_var.set("")
-        self.current_character = None
-        self.base = None
-        self.compare_button.configure(state="disabled")
-        for letter, button in self.character_buttons.items():
-            button.configure(relief="flat")
-        self.status_var.set("Оберіть символ у таблиці.")
-
-    def _select_character(self, character: str) -> None:
-        if character in self.bases:
-            self.letter_var.set(character)
-            self._on_letter_selected()
-        else:
-            if messagebox.askyesno(
-                "Додати символ?",
-                f"Бази для символу «{character}» немає. Додати зараз?",
-                parent=self.window,
-            ):
-                self._open_builder(character)
-        for letter, button in self.character_buttons.items():
-            button.configure(relief="sunken" if letter == character else "flat")
-
-    def _update_character_states(self) -> None:
-        for letter, button in self.character_buttons.items():
-            if letter in self.bases:
-                button.configure(background="#167d3a", foreground="#ffffff")
-            else:
-                button.configure(background="#ffffff", foreground="#111111")
 
     def _show_empty_canvas_hint(self, _event: tk.Event | None = None) -> None:
         if self.image is not None:
@@ -339,7 +265,6 @@ class ImageSearchWindow:
             return
 
         self.bases = {info.character: info for info in bases}
-        self._update_character_states()
         if not self.bases:
             self.base = None
             self.current_character = None
@@ -351,6 +276,7 @@ class ImageSearchWindow:
             self.database_summary.set(
                 "Бібліотека ще порожня."
             )
+            self.character_button.configure(text="Символ: не обрано")
             message = (
                 "Оберіть символ і натисніть «Додати символ?», щоб збудувати бібліотеку."
             )
@@ -399,6 +325,7 @@ class ImageSearchWindow:
         self.results.delete(*self.results.get_children())
         self._clear_match_preview()
         self.current_character = character
+        self.character_button.configure(text=f"Символ: {character}")
         self.database_summary.set(
             f"Бібліотека: {len(self.bases)} символів, у базі «{character}» "
             f"{info.glyph_count} шрифтів."
@@ -880,9 +807,12 @@ class ImageSearchWindow:
         self.match_canvas.delete("all")
         self.match_photo = None
         self.show_font_button.configure(state="disabled")
+        self.open_font_button.configure(state="disabled")
+        self.text_preview_button.configure(state="disabled")
         self.preview_font_path = None
         self.preview_face_index = 0
-        self._update_text_preview()
+        self.selected_similarity_grade = 0
+        self._draw_similarity_scale()
 
     def _search(self) -> None:
         if self.base is None or self.query_bitmap is None or self.query_aspect is None:
@@ -918,11 +848,18 @@ class ImageSearchWindow:
             if clone_count:
                 family = f"{family} · ще {clone_count} схожих"
             style = str(match.metadata.get("style") or "")
+            grade = similarity_grade(match.distance)
             self.results.insert(
                 "",
                 "end",
                 iid=str(rank - 1),
-                values=(rank, family, style, similarity_label(match.distance)),
+                values=(rank, family, style, f"{grade}/9"),
+                tags=(f"grade_{grade}",),
+            )
+        for grade, color in enumerate(similarity_colors(), start=1):
+            self.results.tag_configure(
+                f"grade_{grade}",
+                foreground=color,
             )
         if self.grouped_matches:
             first = "0"
@@ -949,7 +886,14 @@ class ImageSearchWindow:
         match, _clone_count = self.grouped_matches[match_index]
         self.preview_font_path = self._resolve_font_path(match.metadata)
         self.preview_face_index = int(match.metadata.get("face_index") or 0)
+        self.selected_similarity_grade = similarity_grade(match.distance)
         self.show_font_button.configure(
+            state="normal" if self.preview_font_path is not None else "disabled"
+        )
+        self.open_font_button.configure(
+            state="normal" if self.preview_font_path is not None else "disabled"
+        )
+        self.text_preview_button.configure(
             state="normal" if self.preview_font_path is not None else "disabled"
         )
         self._show_bitmap(
@@ -964,7 +908,7 @@ class ImageSearchWindow:
             f"{similarity_label(match.distance)} · {license_name}\n"
             f"{status}"
         )
-        self._update_text_preview()
+        self._draw_similarity_scale()
 
     def _resolve_font_path(self, metadata: dict[str, object]) -> Path | None:
         candidates: list[str] = []
@@ -1035,20 +979,99 @@ class ImageSearchWindow:
                 "Не вдалося відкрити Провідник", str(exc), parent=self.window
             )
 
-    def _update_text_preview(self, *_: object) -> None:
-        if not hasattr(self, "preview_canvas"):
+    def _open_selected_font(self) -> None:
+        if self.preview_font_path is None:
             return
-        canvas = self.preview_canvas
-        canvas.delete("all")
-        text = self.preview_text_var.get().strip() or "Привіт"
-        size = max(12, min(72, int(self.preview_size_var.get())))
-        width = max(1, canvas.winfo_width())
-        height = max(1, canvas.winfo_height())
+        try:
+            os.startfile(str(self.preview_font_path.resolve()))
+        except (OSError, AttributeError) as exc:
+            messagebox.showerror(
+                "Не вдалося відкрити шрифт", str(exc), parent=self.window
+            )
 
-        if self.preview_font_path is not None:
+    def _draw_similarity_scale(self) -> None:
+        if not hasattr(self, "similarity_scale"):
+            return
+        canvas = self.similarity_scale
+        canvas.delete("all")
+        width = max(1, canvas.winfo_width())
+        colors = similarity_colors()
+        grade = getattr(self, "selected_similarity_grade", 0)
+        gap = 3
+        segment_width = max(1, (width - gap * 10) // 9)
+
+        for index, color in enumerate(colors, start=1):
+            x1 = gap + (index - 1) * (segment_width + gap)
+            x2 = x1 + segment_width
+            if index <= grade:
+                if index <= 3:
+                    fill = ("#b71c1c", "#c62828", "#ef5350")[index - 1]
+                elif index <= 6:
+                    fill = ("#fb8c00", "#ff9800", "#fbc02d")[index - 4]
+                else:
+                    fill = ("#66bb6a", "#43a047", "#2e7d32")[index - 7]
+            else:
+                fill = "#e2e5e9"
+            canvas.create_rectangle(
+                x1,
+                3,
+                x2,
+                15,
+                fill=fill,
+                outline="",
+            )
+
+    def _open_text_preview(self) -> None:
+        if self.preview_font_path is None:
+            return
+        dialog = tk.Toplevel(self.window)
+        dialog.title("Перевірка текстом")
+        dialog.geometry("620x260")
+        dialog.transient(self.window)
+        dialog.resizable(False, False)
+
+        main = ttk.Frame(dialog, padding=12)
+        main.pack(fill="both", expand=True)
+        ttk.Label(main, text="Текст").pack(anchor="w")
+        text_var = tk.StringVar(value="Привіт")
+        text_entry = ttk.Entry(main, textvariable=text_var)
+        text_entry.pack(fill="x", pady=(4, 8))
+        size_var = tk.IntVar(value=32)
+        size_row = ttk.Frame(main)
+        size_row.pack(fill="x")
+        ttk.Label(size_row, text="Розмір").pack(side="left")
+        size_scale = ttk.Scale(
+            size_row,
+            from_=12,
+            to=72,
+            orient="horizontal",
+            variable=size_var,
+            length=250,
+        )
+        size_scale.pack(side="left", padx=(8, 0))
+        preview_canvas = tk.Canvas(
+            main,
+            height=120,
+            background="#ffffff",
+            highlightthickness=1,
+            highlightbackground="#cccccc",
+        )
+        preview_canvas.pack(fill="both", expand=True, pady=(10, 0))
+
+        preview_photo: ImageTk.PhotoImage | None = None
+
+        def update_preview(*_: object) -> None:
+            nonlocal preview_photo
+            preview_canvas.delete("all")
+            text = text_var.get().strip() or "Привіт"
+            size = max(12, min(72, int(size_var.get())))
+            width = max(1, preview_canvas.winfo_width())
+            height = max(1, preview_canvas.winfo_height())
             try:
                 font = ImageFont.truetype(
-                    str(self.preview_font_path), size, index=self.preview_face_index
+                    str(self.preview_font_path),
+                    size,
+                    index=self.preview_face_index,
                 )
                 image = Image.new("L", (width, height), 255)
                 draw = ImageDraw.Draw(image)
@@ -1056,16 +1079,18 @@ class ImageSearchWindow:
                 x = max(4, (width - (bbox[2] - bbox[0])) // 2)
                 y = max(2, (height - (bbox[3] - bbox[1])) // 2 - bbox[1])
                 draw.text((x, y), text, font=font, fill=0)
-                photo = ImageTk.PhotoImage(image)
-                canvas.create_image(0, 0, anchor="nw", image=photo)
-                self.preview_photo = photo
-                return
+                preview_photo = ImageTk.PhotoImage(image)
+                preview_canvas.create_image(0, 0, anchor="nw", image=preview_photo)
             except (OSError, ValueError):
-                pass
-        canvas.create_text(
-            width // 2,
-            height // 2,
-            text=text,
-            fill="#555555",
-            font=("Segoe UI", size),
-        )
+                preview_canvas.create_text(
+                    width // 2,
+                    height // 2,
+                    text=text,
+                    fill="#555555",
+                    font=("Segoe UI", size),
+                )
+
+        text_var.trace_add("write", update_preview)
+        size_var.trace_add("write", update_preview)
+        preview_canvas.bind("<Configure>", update_preview)
+        text_entry.focus_set()

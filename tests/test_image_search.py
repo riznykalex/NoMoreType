@@ -12,6 +12,8 @@ from image_search import (
     license_tag,
     normalize_query_crop,
     rank_matches,
+    similarity_colors,
+    similarity_grade,
     similarity_label,
 )
 from letter_database import extract_features
@@ -32,6 +34,12 @@ class ImageSearchTests(unittest.TestCase):
     def test_license_tag_only_uses_short_known_label(self) -> None:
         self.assertEqual(license_tag("SIL Open Font License"), "OFL")
         self.assertEqual(license_tag(""), "невідома")
+
+    def test_similarity_grade_has_nine_levels_and_three_color_groups(self) -> None:
+        self.assertEqual(similarity_grade(0.04), 9)
+        self.assertEqual(similarity_grade(0.14), 5)
+        self.assertEqual(similarity_grade(0.30), 1)
+        self.assertEqual(len(similarity_colors()), 9)
 
     def test_normalization_handles_dark_or_light_background(self) -> None:
         light_background = make_vertical_pattern()
