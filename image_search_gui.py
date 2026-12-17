@@ -5,13 +5,15 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
 
 from letter_database import CYRILLIC_LOWERCASE, CYRILLIC_UPPERCASE
 from image_search import (
@@ -20,8 +22,10 @@ from image_search import (
     SearchMatch,
     available_letter_bases,
     load_letter_base,
+    license_tag,
     normalize_query_crop,
     rank_matches,
+    similarity_label,
 )
 
 
@@ -72,72 +76,62 @@ class ImageSearchWindow:
         main = ttk.Frame(self.window, padding=10)
         main.pack(fill="both", expand=True)
 
-        controls = ttk.Frame(main)
-        controls.pack(fill="x", pady=(0, 8))
-        ttk.Label(controls, text="Літера бази:").pack(side="left")
+        top = ttk.Frame(main)
+        top.pack(fill="x", pady=(0, 8))
         self.letter_var = tk.StringVar()
-        self.letter_combo = ttk.Combobox(
-            controls, textvariable=self.letter_var, state="readonly", width=6
-        )
-        self.letter_combo.pack(side="left", padx=(5, 6))
-        self.letter_combo.bind("<<ComboboxSelected>>", self._on_letter_selected)
-        self.refresh_button = ttk.Button(
-            controls, text="Оновити бази", command=self._refresh_bases
-        )
-        self.refresh_button.pack(side="left")
         self.open_button = ttk.Button(
-            controls, text="Завантажити зображення...", command=self._open_image
+            top, text="Завантажити зображення", command=self._open_image
         )
-        self.open_button.pack(side="left", padx=(10, 0))
-        ttk.Label(controls, text="Поворот:").pack(side="left", padx=(12, 4))
+        self.open_button.pack(side="left")
+        ttk.Label(top, text="Поворот").pack(side="left", padx=(12, 4))
         self.angle_var = tk.IntVar(value=0)
-        self.angle_spin = ttk.Spinbox(
-            controls,
-            from_=-45,
-            to=45,
-            increment=1,
-            textvariable=self.angle_var,
-            width=5,
-            command=self._update_query_preview,
+        self.angle_scale = ttk.Scale(
+            top, from_= -45, to=45, orient="horizontal",
+            variable=self.angle_var, length=150,
+            command=lambda _value: self._update_query_preview(),
         )
-        self.angle_spin.pack(side="left")
-        self.angle_spin.bind("<Return>", self._update_query_preview)
-        self.angle_spin.bind("<FocusOut>", self._update_query_preview)
-        ttk.Label(controls, text="°").pack(side="left")
-        ttk.Button(
-            controls, text="−1°", width=4, command=lambda: self._adjust_angle(-1)
-        ).pack(side="left", padx=(4, 0))
-        ttk.Button(
-            controls, text="+1°", width=4, command=lambda: self._adjust_angle(1)
-        ).pack(side="left", padx=(2, 0))
+        self.angle_scale.pack(side="left")
+        ttk.Label(top, textvariable=self.angle_var).pack(side="left", padx=(4, 0))
+        ttk.Label(top, text="°").pack(side="left")
         self.compare_button = ttk.Button(
-            controls, text="Знайти схожі", command=self._search, state="disabled"
+            top, text="Знайти", command=self._search, state="disabled"
         )
         self.compare_button.pack(side="right")
+        if self.on_manage_fonts is not None:
+            ttk.Button(
+                top, text="⚙", width=3, command=self.on_manage_fonts
+            ).pack(side="right", padx=(0, 6))
 
         database_frame = ttk.Frame(main)
         database_frame.pack(fill="x", pady=(0, 6))
-        self.database_summary = tk.StringVar(value="Бази літер ще не створені.")
+        self.database_summary = tk.StringVar(value="Бібліотека ще не створена.")
         ttk.Label(
             database_frame,
             textvariable=self.database_summary,
             wraplength=650,
             justify="left",
         ).pack(side="left", fill="x", expand=True)
-        self.expand_base_button = ttk.Button(
-            database_frame,
-            text="Побудувати / розширити базу...",
-            command=lambda: self._open_builder(self.current_character),
-        )
-        self.expand_base_button.pack(side="right", padx=(6, 0))
-        if self.on_manage_fonts is not None:
-            ttk.Button(
-                database_frame,
-                text="Додати шрифти...",
-                command=self.on_manage_fonts,
-            ).pack(side="right")
 
-        self.status_var = tk.StringVar(value="Оберіть готову базу та завантажте зображення.")
+        character_frame = ttk.LabelFrame(main, text="Ваш символ", padding=6)
+        character_frame.pack(fill="x", pady=(0, 6))
+        presets = ttk.Frame(character_frame)
+        presets.pack(fill="x")
+        ttk.Button(
+            presets, text="Рекомендовані", command=lambda: self._show_character_preset("recommended")
+        ).pack(side="left")
+        ttk.Button(
+            presets, text="Усі", command=lambda: self._show_character_preset("all")
+        ).pack(side="left", padx=(6, 0))
+        ttk.Button(
+            presets, text="Зняти вибір", command=self._clear_character_selection
+        ).pack(side="left", padx=(6, 0))
+        self.character_grid = ttk.Frame(character_frame)
+        self.character_grid.pack(fill="x", pady=(6, 0))
+        self.character_buttons: dict[str, ttk.Button] = {}
+        self.character_preset = "all"
+        self._build_character_grid()
+
+        self.status_var = tk.StringVar(value="Завантажте зображення, оберіть символ і натисніть «Знайти».")
         ttk.Label(main, textvariable=self.status_var, wraplength=1080).pack(
             fill="x", pady=(0, 6)
         )
@@ -146,7 +140,7 @@ class ImageSearchWindow:
         panes.pack(fill="both", expand=True)
         left = ttk.LabelFrame(
             panes,
-            text="Тягніть вузли маски; поза нею можна створити нове виділення",
+            text="Виділення символу",
             padding=6,
         )
         right = ttk.Frame(panes)
@@ -159,10 +153,13 @@ class ImageSearchWindow:
         self.canvas.bind("<ButtonPress-1>", self._begin_crop)
         self.canvas.bind("<B1-Motion>", self._update_crop_drag)
         self.canvas.bind("<ButtonRelease-1>", self._finish_crop)
+        self.canvas.bind("<Configure>", self._show_empty_canvas_hint)
+        self.window.bind("<Control-v>", self._paste_image)
+        self.window.bind("<Control-V>", self._paste_image)
 
         previews = ttk.Frame(right)
         previews.pack(fill="x")
-        query_frame = ttk.LabelFrame(previews, text="Патерн запиту", padding=4)
+        query_frame = ttk.LabelFrame(previews, text="Виділений символ", padding=4)
         query_frame.pack(side="left", fill="both", expand=True, padx=(0, 4))
         self.query_canvas = tk.Canvas(
             query_frame, width=170, height=170, background="#eeeeee", highlightthickness=0
@@ -175,20 +172,20 @@ class ImageSearchWindow:
         )
         self.match_canvas.pack(fill="both", expand=True)
 
-        results_frame = ttk.LabelFrame(right, text="Найближчі шрифти", padding=6)
+        results_frame = ttk.LabelFrame(right, text="Збіг", padding=6)
         results_frame.pack(fill="both", expand=True, pady=(8, 0))
-        columns = ("rank", "family", "style", "distance")
+        columns = ("rank", "family", "style", "similarity")
         self.results = ttk.Treeview(
             results_frame, columns=columns, show="headings", selectmode="browse"
         )
         self.results.heading("rank", text="#")
-        self.results.heading("family", text="Family")
+        self.results.heading("family", text="Назва")
         self.results.heading("style", text="Начертання")
-        self.results.heading("distance", text="Відстань")
+        self.results.heading("similarity", text="Схожість")
         self.results.column("rank", width=35, anchor="center", stretch=False)
         self.results.column("family", width=150)
         self.results.column("style", width=100)
-        self.results.column("distance", width=75, anchor="e", stretch=False)
+        self.results.column("similarity", width=85, anchor="e", stretch=False)
         results_scroll = ttk.Scrollbar(
             results_frame, orient="vertical", command=self.results.yview
         )
@@ -200,20 +197,139 @@ class ImageSearchWindow:
         ttk.Label(
             right, textvariable=self.match_details, wraplength=430, justify="left"
         ).pack(fill="x", pady=(6, 0))
-        self.copy_font_button = ttk.Button(
+        self.show_font_button = ttk.Button(
             right,
-            text="Копіювати назву шрифту",
-            command=self._copy_font_name,
+            text="Показати в Провіднику",
+            command=self._show_selected_font,
             state="disabled",
         )
-        self.copy_font_button.pack(anchor="e", pady=(4, 0))
-        self.other_letter_button = ttk.Button(
-            right,
-            text="Не той результат? Перевірити іншу літеру...",
-            command=self._choose_other_letter,
-            state="disabled",
+        self.show_font_button.pack(anchor="w", pady=(4, 0))
+        preview_frame = ttk.LabelFrame(right, text="Перевірка текстом", padding=4)
+        preview_frame.pack(fill="x", pady=(6, 0))
+        preview_top = ttk.Frame(preview_frame)
+        preview_top.pack(fill="x")
+        ttk.Label(preview_top, text="Текст").pack(side="left")
+        self.preview_text_var = tk.StringVar(value="Привіт")
+        ttk.Entry(preview_top, textvariable=self.preview_text_var, width=18).pack(
+            side="left", fill="x", expand=True, padx=(6, 8)
         )
-        self.other_letter_button.pack(anchor="w", pady=(4, 0))
+        self.preview_text_var.trace_add("write", lambda *_: self._update_text_preview())
+        self.preview_size_var = tk.IntVar(value=32)
+        ttk.Scale(
+            preview_top, from_=12, to=72, orient="horizontal",
+            variable=self.preview_size_var, length=100,
+            command=lambda _value: self._update_text_preview(),
+        ).pack(side="left")
+        self.preview_canvas = tk.Canvas(
+            preview_frame, height=72, background="#ffffff", highlightthickness=1,
+            highlightbackground="#cccccc",
+        )
+        self.preview_canvas.pack(fill="x", pady=(6, 0))
+        self.preview_photo: ImageTk.PhotoImage | None = None
+        self.preview_font_path: Path | None = None
+        self.preview_face_index = 0
+        self.window.bind("<Configure>", lambda _event: self._update_text_preview())
+
+    def _build_character_grid(self) -> None:
+        groups = (
+            ("Великі літери", CYRILLIC_UPPERCASE),
+            ("Малі літери", CYRILLIC_LOWERCASE),
+            ("Цифри", tuple("0123456789")),
+        )
+        recommended = {"Ж", "Я", "Ф"}
+        for group_row, (title, letters) in enumerate(groups):
+            ttk.Label(
+                self.character_grid, text=title
+            ).grid(row=group_row * 2, column=0, columnspan=12, sticky="w", pady=(2, 1))
+            for index, letter in enumerate(letters):
+                row = group_row * 2 + 1
+                column = index
+                button = tk.Button(
+                    self.character_grid,
+                    text=letter,
+                    width=3,
+                    relief="flat",
+                    borderwidth=1,
+                    background="#ffffff",
+                    foreground="#111111",
+                    activebackground="#dff4e5",
+                    command=lambda character=letter: self._select_character(character),
+                )
+                button.grid(row=row, column=column, padx=1, pady=1)
+                self.character_buttons[letter] = button
+                button.recommended = letter in recommended
+
+    def _show_character_preset(self, preset: str) -> None:
+        self.character_preset = preset
+        recommended = {"Ж", "Я", "Ф"}
+        for letter, button in self.character_buttons.items():
+            visible = preset == "all" or letter in recommended
+            if visible:
+                button.grid()
+            else:
+                button.grid_remove()
+
+    def _clear_character_selection(self) -> None:
+        self.letter_var.set("")
+        self.current_character = None
+        self.base = None
+        self.compare_button.configure(state="disabled")
+        for letter, button in self.character_buttons.items():
+            button.configure(relief="flat")
+        self.status_var.set("Оберіть символ у таблиці.")
+
+    def _select_character(self, character: str) -> None:
+        if character in self.bases:
+            self.letter_var.set(character)
+            self._on_letter_selected()
+        else:
+            if messagebox.askyesno(
+                "Додати символ?",
+                f"Бази для символу «{character}» немає. Додати зараз?",
+                parent=self.window,
+            ):
+                self._open_builder(character)
+        for letter, button in self.character_buttons.items():
+            button.configure(relief="sunken" if letter == character else "flat")
+
+    def _update_character_states(self) -> None:
+        for letter, button in self.character_buttons.items():
+            if letter in self.bases:
+                button.configure(background="#167d3a", foreground="#ffffff")
+            else:
+                button.configure(background="#ffffff", foreground="#111111")
+
+    def _show_empty_canvas_hint(self, _event: tk.Event | None = None) -> None:
+        if self.image is not None:
+            return
+        width = max(1, self.canvas.winfo_width())
+        height = max(1, self.canvas.winfo_height())
+        self.canvas.delete("empty_hint")
+        self.canvas.create_text(
+            width // 2,
+            height // 2,
+            text="Вставте зображення: Ctrl+V\nабо натисніть «Завантажити зображення»",
+            fill="#b8c0cc",
+            font=("Segoe UI", 12),
+            justify="center",
+            tags="empty_hint",
+        )
+
+    def _paste_image(self, event: tk.Event | None = None) -> str:
+        try:
+            value = self.window.clipboard_get().strip()
+        except tk.TclError:
+            self.status_var.set("У буфері немає зображення або шляху до файла.")
+            return "break"
+        path = value.strip('"')
+        candidate = Path(path)
+        if candidate.is_file() and candidate.suffix.lower() in {
+            ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"
+        }:
+            self._load_image(candidate)
+        else:
+            self.status_var.set("Скопіюйте файл зображення або натисніть Ctrl+V після копіювання файла.")
+        return "break"
 
     def _refresh_bases(self, preferred_character: str | None = None) -> None:
         try:
@@ -223,30 +339,26 @@ class ImageSearchWindow:
             return
 
         self.bases = {info.character: info for info in bases}
-        self.letter_combo.configure(values=tuple(self.bases))
+        self._update_character_states()
         if not self.bases:
             self.base = None
             self.current_character = None
             self.letter_var.set("")
-            self.letter_combo.configure(state="disabled")
             self.compare_button.configure(state="disabled")
             self.matches.clear()
             self.results.delete(*self.results.get_children())
             self._clear_match_preview()
-            self.other_letter_button.configure(state="disabled")
             self.database_summary.set(
-                "Бази літер ще не створені. Оберіть літеру, щоб почати пошук."
+                "Бібліотека ще порожня."
             )
             message = (
-                f"Готових баз не знайдено в {self.output_root / 'letters'}. "
-                "Оберіть літеру для створення першої бази."
+                "Оберіть символ і натисніть «Додати символ?», щоб збудувати бібліотеку."
             )
             if warnings:
                 message += " " + " ".join(warnings[:2])
             self.status_var.set(message)
             return
 
-        self.letter_combo.configure(state="readonly")
         selected = preferred_character if preferred_character in self.bases else None
         if selected is None:
             selected = self.letter_var.get()
@@ -260,8 +372,6 @@ class ImageSearchWindow:
             )
 
     def _on_letter_selected(self, event: tk.Event | None = None) -> None:
-        if event is not None and event.widget is not self.letter_combo:
-            return
         character = self.letter_var.get()
         info = self.bases.get(character)
         if info is None:
@@ -284,19 +394,17 @@ class ImageSearchWindow:
             self.selected_node_index = None
             self.compare_button.configure(state="disabled")
             self._clear_query_preview()
-            self.other_letter_button.configure(state="disabled")
             self._draw_source_image()
         self.matches.clear()
         self.results.delete(*self.results.get_children())
         self._clear_match_preview()
         self.current_character = character
         self.database_summary.set(
-            f"База «{character}» містить {info.glyph_count} шрифтових зразків "
-            "(начертань). Її можна розширити, додавши шрифти та перебудувавши базу."
+            f"Бібліотека: {len(self.bases)} символів, у базі «{character}» "
+            f"{info.glyph_count} шрифтів."
         )
         self.status_var.set(
-            f"База «{character}»: {info.glyph_count} шрифтових зразків, "
-            f"стан {info.state}. "
+            f"Ваш символ: «{character}». "
             + (
                 "Виділіть цю літеру на зображенні."
                 if self.image is not None
@@ -380,6 +488,9 @@ class ImageSearchWindow:
         )
         if not path:
             return
+        self._load_image(Path(path))
+
+    def _load_image(self, path: Path) -> None:
         try:
             with Image.open(path) as source:
                 oriented = ImageOps.exif_transpose(source)
@@ -406,7 +517,6 @@ class ImageSearchWindow:
         self.matches.clear()
         self.results.delete(*self.results.get_children())
         self.match_details.set("Оберіть результат, щоб побачити деталі.")
-        self.other_letter_button.configure(state="disabled")
         self._clear_query_preview()
         self._clear_match_preview()
         self._draw_source_image()
@@ -669,8 +779,6 @@ class ImageSearchWindow:
         self._update_query_preview()
 
     def _update_query_preview(self, event: tk.Event | None = None) -> None:
-        if event is not None and event.widget is not self.angle_spin:
-            return
         if self.image is None or self.quad_points is None:
             return
         try:
@@ -771,7 +879,10 @@ class ImageSearchWindow:
     def _clear_match_preview(self) -> None:
         self.match_canvas.delete("all")
         self.match_photo = None
-        self.copy_font_button.configure(state="disabled")
+        self.show_font_button.configure(state="disabled")
+        self.preview_font_path = None
+        self.preview_face_index = 0
+        self._update_text_preview()
 
     def _search(self) -> None:
         if self.base is None or self.query_bitmap is None or self.query_aspect is None:
@@ -790,20 +901,30 @@ class ImageSearchWindow:
             return
 
         self.results.delete(*self.results.get_children())
-        self.copy_font_button.configure(state="disabled")
-        self.other_letter_button.configure(
-            state="normal" if self.matches else "disabled"
-        )
-        for rank, match in enumerate(self.matches, start=1):
+        self.show_font_button.configure(state="disabled")
+
+        groups: dict[str, list[SearchMatch]] = {}
+        for match in self.matches:
             family = str(match.metadata.get("family") or "Невідомий шрифт")
+            key = family.casefold()
+            groups.setdefault(key, []).append(match)
+
+        self.grouped_matches = [
+            (family_matches[0], len(family_matches) - 1)
+            for family_matches in groups.values()
+        ]
+        for rank, (match, clone_count) in enumerate(self.grouped_matches, start=1):
+            family = str(match.metadata.get("family") or "Невідомий шрифт")
+            if clone_count:
+                family = f"{family} · ще {clone_count} схожих"
             style = str(match.metadata.get("style") or "")
             self.results.insert(
                 "",
                 "end",
                 iid=str(rank - 1),
-                values=(rank, family, style, f"{match.distance:.4f}"),
+                values=(rank, family, style, similarity_label(match.distance)),
             )
-        if self.matches:
+        if self.grouped_matches:
             first = "0"
             self.results.selection_set(first)
             self.results.focus(first)
@@ -821,39 +942,130 @@ class ImageSearchWindow:
             self._show_match(int(selection[0]))
 
     def _show_match(self, match_index: int) -> None:
-        if self.base is None or not 0 <= match_index < len(self.matches):
+        if self.base is None:
             return
-        match = self.matches[match_index]
-        self.copy_font_button.configure(state="normal")
+        if not hasattr(self, "grouped_matches") or not 0 <= match_index < len(self.grouped_matches):
+            return
+        match, _clone_count = self.grouped_matches[match_index]
+        self.preview_font_path = self._resolve_font_path(match.metadata)
+        self.preview_face_index = int(match.metadata.get("face_index") or 0)
+        self.show_font_button.configure(
+            state="normal" if self.preview_font_path is not None else "disabled"
+        )
         self._show_bitmap(
             self.match_canvas, self.base.bitmaps[match.index], "match"
         )
         family = match.metadata.get("family") or "Невідомий шрифт"
         style = match.metadata.get("style") or "начертання невідоме"
-        license_name = match.metadata.get("license") or "невідома"
+        license_name = license_tag(match.metadata.get("license"))
+        status = self._font_install_status(match.metadata)
         self.match_details.set(
             f"{family} — {style}\n"
-            f"Відстань: {match.distance:.4f} · "
-            f"Вага: {match.metadata.get('weight', 0)} · "
-            f"Ліцензія: {license_name}"
+            f"{similarity_label(match.distance)} · {license_name}\n"
+            f"{status}"
         )
+        self._update_text_preview()
 
-    def _copy_font_name(self) -> None:
-        selection = self.results.selection()
-        if not selection:
-            return
-        match_index = int(selection[0])
-        if not 0 <= match_index < len(self.matches):
-            return
-        family = str(
-            self.matches[match_index].metadata.get("family") or "Невідомий шрифт"
-        )
-        try:
-            self.window.clipboard_clear()
-            self.window.clipboard_append(family)
-        except tk.TclError as exc:
-            messagebox.showerror(
-                "Не вдалося скопіювати назву шрифту", str(exc), parent=self.window
+    def _resolve_font_path(self, metadata: dict[str, object]) -> Path | None:
+        candidates: list[str] = []
+        for key in ("path", "duplicate_paths"):
+            value = metadata.get(key)
+            if isinstance(value, str):
+                candidates.append(value)
+        duplicate_paths = metadata.get("duplicate_paths")
+        if isinstance(duplicate_paths, str):
+            try:
+                parsed = json.loads(duplicate_paths)
+            except json.JSONDecodeError:
+                parsed = []
+            if isinstance(parsed, list):
+                candidates.extend(
+                    str(item) for item in parsed if isinstance(item, str)
+                )
+        for value in candidates:
+            path = Path(value).expanduser()
+            if path.is_file():
+                return path
+        return None
+
+    def _font_install_status(self, metadata: dict[str, object]) -> str:
+        sha256 = str(metadata.get("sha256") or "")
+        if not sha256:
+            face_id = str(metadata.get("face_id") or "")
+            sha256 = face_id.split(":", 1)[0]
+        system_dirs = [Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"]
+        local_data = os.environ.get("LOCALAPPDATA")
+        if local_data:
+            system_dirs.append(
+                Path(local_data) / "Microsoft" / "Windows" / "Fonts"
             )
+
+        import hashlib
+
+        for directory in system_dirs:
+            if not directory.is_dir():
+                continue
+            for path in directory.rglob("*"):
+                if path.suffix.lower() not in {".ttf", ".otf", ".ttc", ".otc"}:
+                    continue
+                try:
+                    with path.open("rb") as stream:
+                        digest = hashlib.sha256()
+                        while chunk := stream.read(1024 * 1024):
+                            digest.update(chunk)
+                    if sha256 and digest.hexdigest().lower() == sha256.lower():
+                        return "Встановлено"
+                except OSError:
+                    continue
+                family = str(metadata.get("family") or "").casefold()
+                if family and family in path.stem.casefold():
+                    return "Є схожий шрифт"
+        return "Не встановлено"
+
+    def _show_selected_font(self) -> None:
+        if self.preview_font_path is None:
             return
-        self.status_var.set(f"Назву шрифту скопійовано: {family}")
+        try:
+            subprocess.Popen(
+                ["explorer.exe", "/select,", str(self.preview_font_path.resolve())],
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as exc:
+            messagebox.showerror(
+                "Не вдалося відкрити Провідник", str(exc), parent=self.window
+            )
+
+    def _update_text_preview(self, *_: object) -> None:
+        if not hasattr(self, "preview_canvas"):
+            return
+        canvas = self.preview_canvas
+        canvas.delete("all")
+        text = self.preview_text_var.get().strip() or "Привіт"
+        size = max(12, min(72, int(self.preview_size_var.get())))
+        width = max(1, canvas.winfo_width())
+        height = max(1, canvas.winfo_height())
+
+        if self.preview_font_path is not None:
+            try:
+                font = ImageFont.truetype(
+                    str(self.preview_font_path), size, index=self.preview_face_index
+                )
+                image = Image.new("L", (width, height), 255)
+                draw = ImageDraw.Draw(image)
+                bbox = draw.textbbox((0, 0), text, font=font)
+                x = max(4, (width - (bbox[2] - bbox[0])) // 2)
+                y = max(2, (height - (bbox[3] - bbox[1])) // 2 - bbox[1])
+                draw.text((x, y), text, font=font, fill=0)
+                photo = ImageTk.PhotoImage(image)
+                canvas.create_image(0, 0, anchor="nw", image=photo)
+                self.preview_photo = photo
+                return
+            except (OSError, ValueError):
+                pass
+        canvas.create_text(
+            width // 2,
+            height // 2,
+            text=text,
+            fill="#555555",
+            font=("Segoe UI", size),
+        )

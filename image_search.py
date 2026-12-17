@@ -47,6 +47,24 @@ class SearchMatch:
     metadata: dict[str, Any]
 
 
+def similarity_label(distance: float) -> str:
+    if distance <= 0.10:
+        return "дуже схоже"
+    if distance <= 0.20:
+        return "схоже"
+    return "віддалено"
+
+
+def license_tag(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return "невідома"
+    upper = text.upper()
+    if "OFL" in upper or "OPEN FONT LICENSE" in upper:
+        return "OFL"
+    return "невідома"
+
+
 def available_letter_bases(
     output_root: Path,
 ) -> tuple[list[LetterBaseInfo], list[str]]:

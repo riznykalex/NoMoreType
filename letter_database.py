@@ -356,6 +356,10 @@ def _render_face(
 
         metadata = {
             "face_id": face_id,
+            "sha256": digest,
+            "face_index": face_index,
+            "path": str(source),
+            "duplicate_paths": record.get("duplicate_paths") or "[]",
             "family": family,
             "style": subfamily,
             "license": record.get("license") or _name(font, 13),

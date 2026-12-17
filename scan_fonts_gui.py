@@ -49,7 +49,7 @@ DEFAULT_OUTPUT_ROOT = DATA_DIR / "scan_out"
 class FontScannerGUI:
     def __init__(self, root: tk.Tk | tk.Toplevel) -> None:
         self.root = root
-        self.root.title("Сканер шрифтів і баз літер")
+        self.root.title("Бібліотека шрифтів")
         self.root.minsize(900, 600)
         self.process: subprocess.Popen[str] | None = None
         self.output_queue: queue.Queue[tuple[str, object]] = queue.Queue()
@@ -61,7 +61,14 @@ class FontScannerGUI:
         main = ttk.Frame(self.root, padding=12)
         main.pack(fill="both", expand=True)
 
-        sources_frame = ttk.LabelFrame(main, text="Папки для аналізу", padding=8)
+        summary = ttk.Label(
+            main,
+            text="Бібліотека шрифтів",
+            font=("Segoe UI", 12, "bold"),
+        )
+        summary.pack(anchor="w", pady=(0, 8))
+
+        sources_frame = ttk.LabelFrame(main, text="Джерела шрифтів", padding=8)
         sources_frame.pack(fill="both", expand=False)
 
         self.sources = tk.Listbox(sources_frame, height=5, selectmode="extended")
@@ -427,6 +434,7 @@ class LetterBaseBuilderWindow:
         self.tabs.pack(fill="x")
         self._add_letter_tab("Великі літери", CYRILLIC_UPPERCASE)
         self._add_letter_tab("Малі літери", CYRILLIC_LOWERCASE)
+        self._add_letter_tab("Цифри", tuple("0123456789"))
         for variable in self.letter_vars.values():
             variable.trace_add("write", self._update_selection_count)
         self._update_selection_count()

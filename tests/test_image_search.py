@@ -9,8 +9,10 @@ from PIL import Image, ImageDraw
 from image_search import (
     LetterBase,
     LetterBaseInfo,
+    license_tag,
     normalize_query_crop,
     rank_matches,
+    similarity_label,
 )
 from letter_database import extract_features
 
@@ -22,6 +24,15 @@ def make_vertical_pattern() -> Image.Image:
 
 
 class ImageSearchTests(unittest.TestCase):
+    def test_similarity_labels_are_user_facing(self) -> None:
+        self.assertEqual(similarity_label(0.05), "дуже схоже")
+        self.assertEqual(similarity_label(0.15), "схоже")
+        self.assertEqual(similarity_label(0.35), "віддалено")
+
+    def test_license_tag_only_uses_short_known_label(self) -> None:
+        self.assertEqual(license_tag("SIL Open Font License"), "OFL")
+        self.assertEqual(license_tag(""), "невідома")
+
     def test_normalization_handles_dark_or_light_background(self) -> None:
         light_background = make_vertical_pattern()
         dark_background = Image.eval(light_background, lambda value: 255 - value)
