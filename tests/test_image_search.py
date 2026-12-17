@@ -12,11 +12,13 @@ from image_search import (
     license_tag,
     normalize_query_crop,
     rank_matches,
-    similarity_colors,
-    similarity_grade,
-    similarity_label,
+    similarity_percent,
 )
-from letter_database import extract_features
+from letter_database import (
+    UKRAINIAN_LOWERCASE,
+    UKRAINIAN_UPPERCASE,
+    extract_features,
+)
 
 
 def make_vertical_pattern() -> Image.Image:
@@ -26,20 +28,22 @@ def make_vertical_pattern() -> Image.Image:
 
 
 class ImageSearchTests(unittest.TestCase):
-    def test_similarity_labels_are_user_facing(self) -> None:
-        self.assertEqual(similarity_label(0.05), "дуже схоже")
-        self.assertEqual(similarity_label(0.15), "схоже")
-        self.assertEqual(similarity_label(0.35), "віддалено")
+    def test_ukrainian_alphabet_grid_constants(self) -> None:
+        self.assertEqual(len(UKRAINIAN_UPPERCASE), 33)
+        self.assertEqual(len(UKRAINIAN_LOWERCASE), 33)
+        self.assertIn("Ж", UKRAINIAN_UPPERCASE)
+        self.assertIn("ж", UKRAINIAN_LOWERCASE)
+        self.assertIn("Ґ", UKRAINIAN_UPPERCASE)
+        self.assertIn("І", UKRAINIAN_UPPERCASE)
+        self.assertIn("Ї", UKRAINIAN_UPPERCASE)
+
+    def test_similarity_percent_conversion(self) -> None:
+        self.assertEqual(similarity_percent(0.05), "95%")
+        self.assertEqual(similarity_percent(0.047), "95.3%")
 
     def test_license_tag_only_uses_short_known_label(self) -> None:
         self.assertEqual(license_tag("SIL Open Font License"), "OFL")
         self.assertEqual(license_tag(""), "невідома")
-
-    def test_similarity_grade_has_nine_levels_and_three_color_groups(self) -> None:
-        self.assertEqual(similarity_grade(0.04), 9)
-        self.assertEqual(similarity_grade(0.14), 5)
-        self.assertEqual(similarity_grade(0.30), 1)
-        self.assertEqual(len(similarity_colors()), 9)
 
     def test_normalization_handles_dark_or_light_background(self) -> None:
         light_background = make_vertical_pattern()

@@ -26,6 +26,8 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 CYRILLIC_UPPERCASE = tuple("АБВГҐДЕЁЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ")
 CYRILLIC_LOWERCASE = tuple("абвгґдеёєжзиіїйклмнопрстуфхцчшщъыьэюя")
+UKRAINIAN_UPPERCASE = tuple("АБВГҐДЕЄЖЗИІЇЙКЛМНОПРСТУФХЦЧШЩЬЮЯ")
+UKRAINIAN_LOWERCASE = tuple("абвгґдеєжзиіїйклмнопрстуфхцчшщьюя")
 SUPPORTED_EXTENSIONS = {".ttf", ".otf", ".ttc", ".otc"}
 BITMAP_SIZE = 64
 RENDER_VERSION = 1

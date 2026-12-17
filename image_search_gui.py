@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
@@ -13,7 +12,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageTk
+from PIL import Image, ImageDraw, ImageFont, ImageGrab, ImageOps, ImageTk
 
 from letter_database import CYRILLIC_LOWERCASE, CYRILLIC_UPPERCASE
 from image_search import (
@@ -25,10 +24,38 @@ from image_search import (
     license_tag,
     normalize_query_crop,
     rank_matches,
-    similarity_colors,
-    similarity_grade,
-    similarity_label,
+    similarity_percent,
 )
+
+
+class Tooltip:
+    def __init__(self, widget: tk.Widget, text: str) -> None:
+        self.widget = widget
+        self.text = text
+        self.tip: tk.Toplevel | None = None
+        widget.bind("<Enter>", self.show)
+        widget.bind("<Leave>", self.hide)
+
+    def show(self, _event: tk.Event) -> None:
+        if str(self.widget.cget("state")) != "disabled":
+            return
+        x = self.widget.winfo_rootx() + 20
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 5
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        self.tip.wm_geometry(f"+{x}+{y}")
+        ttk.Label(
+            self.tip,
+            text=self.text,
+            relief="solid",
+            borderwidth=1,
+            padding=(6, 3),
+        ).pack()
+
+    def hide(self, _event: tk.Event) -> None:
+        if self.tip is not None:
+            self.tip.destroy()
+            self.tip = None
 
 
 class ImageSearchWindow:
@@ -95,12 +122,21 @@ class ImageSearchWindow:
         self.angle_scale.pack(side="left")
         ttk.Label(top, textvariable=self.angle_var).pack(side="left", padx=(4, 0))
         ttk.Label(top, text="°").pack(side="left")
-        self.character_button = ttk.Button(
+        ttk.Label(top, text="Доступні символи").pack(side="left", padx=(12, 4))
+        self.letter_combo = ttk.Combobox(
             top,
-            text="Символ: не обрано",
-            command=lambda: self._open_builder(self.current_character),
+            textvariable=self.letter_var,
+            state="disabled",
+            width=6,
         )
-        self.character_button.pack(side="left", padx=(12, 0))
+        self.letter_combo.pack(side="left")
+        self.letter_combo.bind("<<ComboboxSelected>>", self._on_letter_selected)
+        self.refresh_bases_button = ttk.Button(
+            top,
+            text="Оновити",
+            command=lambda: self._refresh_bases(self.letter_var.get()),
+        )
+        self.refresh_bases_button.pack(side="left", padx=(6, 0))
         self.compare_button = ttk.Button(
             top, text="Знайти", command=self._search, state="disabled"
         )
@@ -123,6 +159,11 @@ class ImageSearchWindow:
         self.status_var = tk.StringVar(value="Завантажте зображення, оберіть символ і натисніть «Знайти».")
         ttk.Label(main, textvariable=self.status_var, wraplength=1080).pack(
             fill="x", pady=(0, 6)
+        )
+        self.search_progress = ttk.Progressbar(
+            main,
+            mode="indeterminate",
+            maximum=100,
         )
 
         panes = ttk.Panedwindow(main, orient="horizontal")
@@ -193,37 +234,23 @@ class ImageSearchWindow:
             state="disabled",
         )
         self.show_font_button.pack(anchor="w", pady=(4, 0))
+        Tooltip(
+            self.show_font_button,
+            "Додайте папку зі шрифтами в налаштуваннях",
+        )
         action_buttons = ttk.Frame(right)
         action_buttons.pack(fill="x", pady=(4, 0))
-        self.open_font_button = ttk.Button(
-            action_buttons,
-            text="Відкрити шрифт",
-            command=self._open_selected_font,
-            state="disabled",
-        )
-        self.open_font_button.pack(side="left")
         self.text_preview_button = ttk.Button(
             action_buttons,
             text="Перевірити текстом",
             command=self._open_text_preview,
             state="disabled",
         )
-        self.text_preview_button.pack(side="left", padx=(6, 0))
-
-        scale_frame = ttk.Frame(right)
-        scale_frame.pack(fill="x", pady=(6, 0))
-        ttk.Label(scale_frame, text="Схожість").pack(anchor="w")
-        self.similarity_scale = tk.Canvas(
-            scale_frame,
-            height=18,
-            background="#ffffff",
-            highlightthickness=0,
-        )
-        self.similarity_scale.pack(fill="x", pady=(2, 0))
-        self.similarity_scale.bind("<Configure>", lambda _event: self._draw_similarity_scale())
+        self.text_preview_button.pack(side="left")
         self.preview_photo: ImageTk.PhotoImage | None = None
         self.preview_font_path: Path | None = None
         self.preview_face_index = 0
+        self.preview_font_name = "Невідомий шрифт"
 
     def _show_empty_canvas_hint(self, _event: tk.Event | None = None) -> None:
         if self.image is not None:
@@ -243,18 +270,33 @@ class ImageSearchWindow:
 
     def _paste_image(self, event: tk.Event | None = None) -> str:
         try:
-            value = self.window.clipboard_get().strip()
-        except tk.TclError:
-            self.status_var.set("У буфері немає зображення або шляху до файла.")
+            clipboard = ImageGrab.grabclipboard()
+        except (OSError, TypeError) as exc:
+            clipboard = None
+            self.status_var.set(f"Не вдалося прочитати буфер обміну: {exc}")
+
+        if isinstance(clipboard, Image.Image):
+            self._load_pil_image(clipboard)
             return "break"
-        path = value.strip('"')
-        candidate = Path(path)
-        if candidate.is_file() and candidate.suffix.lower() in {
-            ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"
-        }:
-            self._load_image(candidate)
-        else:
-            self.status_var.set("Скопіюйте файл зображення або натисніть Ctrl+V після копіювання файла.")
+        if isinstance(clipboard, list):
+            for value in clipboard:
+                candidate = Path(str(value)).expanduser()
+                if candidate.is_file() and candidate.suffix.lower() in {
+                    ".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff", ".webp"
+                }:
+                    self._load_image(candidate)
+                    return "break"
+        try:
+            value = self.window.clipboard_get().strip().strip('"')
+            candidate = Path(value).expanduser()
+            if candidate.is_file():
+                self._load_image(candidate)
+                return "break"
+        except tk.TclError:
+            pass
+        self.status_var.set(
+            "У буфері немає зображення. Скопіюйте зображення повністю, а не посилання."
+        )
         return "break"
 
     def _refresh_bases(self, preferred_character: str | None = None) -> None:
@@ -265,10 +307,13 @@ class ImageSearchWindow:
             return
 
         self.bases = {info.character: info for info in bases}
+        available_characters = tuple(sorted(self.bases))
+        self.letter_combo.configure(values=available_characters)
         if not self.bases:
             self.base = None
             self.current_character = None
             self.letter_var.set("")
+            self.letter_combo.configure(state="disabled")
             self.compare_button.configure(state="disabled")
             self.matches.clear()
             self.results.delete(*self.results.get_children())
@@ -276,15 +321,15 @@ class ImageSearchWindow:
             self.database_summary.set(
                 "Бібліотека ще порожня."
             )
-            self.character_button.configure(text="Символ: не обрано")
             message = (
-                "Оберіть символ і натисніть «Додати символ?», щоб збудувати бібліотеку."
+                "У налаштуваннях побудуйте хоча б одну базу символу."
             )
             if warnings:
                 message += " " + " ".join(warnings[:2])
             self.status_var.set(message)
             return
 
+        self.letter_combo.configure(state="readonly")
         selected = preferred_character if preferred_character in self.bases else None
         if selected is None:
             selected = self.letter_var.get()
@@ -325,13 +370,12 @@ class ImageSearchWindow:
         self.results.delete(*self.results.get_children())
         self._clear_match_preview()
         self.current_character = character
-        self.character_button.configure(text=f"Символ: {character}")
         self.database_summary.set(
             f"Бібліотека: {len(self.bases)} символів, у базі «{character}» "
             f"{info.glyph_count} шрифтів."
         )
         self.status_var.set(
-            f"Ваш символ: «{character}». "
+            f"Обрано символ: «{character}». "
             + (
                 "Виділіть цю літеру на зображенні."
                 if self.image is not None
@@ -421,15 +465,23 @@ class ImageSearchWindow:
         try:
             with Image.open(path) as source:
                 oriented = ImageOps.exif_transpose(source)
-                if oriented.mode in {"RGBA", "LA"} or "transparency" in oriented.info:
-                    self.image = oriented.convert("RGBA")
-                else:
-                    self.image = oriented.convert("RGB")
+                self._load_pil_image(oriented)
         except (OSError, ValueError) as exc:
             messagebox.showerror("Не вдалося відкрити зображення", str(exc), parent=self.window)
             return
-
         self.image_path = Path(path)
+        self._finish_image_load()
+
+    def _load_pil_image(self, source: Image.Image) -> None:
+        oriented = ImageOps.exif_transpose(source)
+        if oriented.mode in {"RGBA", "LA"} or "transparency" in oriented.info:
+            self.image = oriented.convert("RGBA")
+        else:
+            self.image = oriented.convert("RGB")
+        self.image_path = None
+        self._finish_image_load()
+
+    def _finish_image_load(self) -> None:
         self.quad_points = self._initial_quad()
         self.drag_start = None
         self.drag_mode = None
@@ -807,12 +859,10 @@ class ImageSearchWindow:
         self.match_canvas.delete("all")
         self.match_photo = None
         self.show_font_button.configure(state="disabled")
-        self.open_font_button.configure(state="disabled")
         self.text_preview_button.configure(state="disabled")
         self.preview_font_path = None
         self.preview_face_index = 0
-        self.selected_similarity_grade = 0
-        self._draw_similarity_scale()
+        self.preview_font_name = "Невідомий шрифт"
 
     def _search(self) -> None:
         if self.base is None or self.query_bitmap is None or self.query_aspect is None:
@@ -822,11 +872,21 @@ class ImageSearchWindow:
                 parent=self.window,
             )
             return
+        self.compare_button.configure(state="disabled")
+        self.search_progress.pack(fill="x", pady=(0, 6))
+        self.search_progress.start(12)
+        self.status_var.set("Виконується пошук...")
+        self.window.after(30, self._run_search)
+
+    def _run_search(self) -> None:
         try:
             self.matches = rank_matches(
                 self.query_bitmap, self.query_aspect, self.base, limit=20
             )
         except (ValueError, FloatingPointError) as exc:
+            self.search_progress.stop()
+            self.search_progress.pack_forget()
+            self.compare_button.configure(state="normal")
             messagebox.showerror("Не вдалося виконати пошук", str(exc), parent=self.window)
             return
 
@@ -848,24 +908,20 @@ class ImageSearchWindow:
             if clone_count:
                 family = f"{family} · ще {clone_count} схожих"
             style = str(match.metadata.get("style") or "")
-            grade = similarity_grade(match.distance)
             self.results.insert(
                 "",
                 "end",
                 iid=str(rank - 1),
-                values=(rank, family, style, f"{grade}/9"),
-                tags=(f"grade_{grade}",),
-            )
-        for grade, color in enumerate(similarity_colors(), start=1):
-            self.results.tag_configure(
-                f"grade_{grade}",
-                foreground=color,
+                values=(rank, family, style, similarity_percent(match.distance)),
             )
         if self.grouped_matches:
             first = "0"
             self.results.selection_set(first)
             self.results.focus(first)
             self._show_match(0)
+        self.search_progress.stop()
+        self.search_progress.pack_forget()
+        self.compare_button.configure(state="normal")
         self.status_var.set(
             f"Пошук у базі «{self.base.info.character}»: показано "
             f"{len(self.matches)} найближчих збігів."
@@ -886,15 +942,20 @@ class ImageSearchWindow:
         match, _clone_count = self.grouped_matches[match_index]
         self.preview_font_path = self._resolve_font_path(match.metadata)
         self.preview_face_index = int(match.metadata.get("face_index") or 0)
-        self.selected_similarity_grade = similarity_grade(match.distance)
-        self.show_font_button.configure(
-            state="normal" if self.preview_font_path is not None else "disabled"
+        self.preview_font_name = str(
+            match.metadata.get("family")
+            or (
+                self.preview_font_path.stem
+                if self.preview_font_path is not None
+                else "Невідомий шрифт"
+            )
         )
-        self.open_font_button.configure(
-            state="normal" if self.preview_font_path is not None else "disabled"
+        font_available = self.preview_font_path is not None
+        self.show_font_button.configure(
+            state="normal" if font_available else "disabled"
         )
         self.text_preview_button.configure(
-            state="normal" if self.preview_font_path is not None else "disabled"
+            state="normal" if font_available else "disabled"
         )
         self._show_bitmap(
             self.match_canvas, self.base.bitmaps[match.index], "match"
@@ -902,13 +963,10 @@ class ImageSearchWindow:
         family = match.metadata.get("family") or "Невідомий шрифт"
         style = match.metadata.get("style") or "начертання невідоме"
         license_name = license_tag(match.metadata.get("license"))
-        status = self._font_install_status(match.metadata)
         self.match_details.set(
             f"{family} — {style}\n"
-            f"{similarity_label(match.distance)} · {license_name}\n"
-            f"{status}"
+            f"{similarity_percent(match.distance)} · {license_name}"
         )
-        self._draw_similarity_scale()
 
     def _resolve_font_path(self, metadata: dict[str, object]) -> Path | None:
         candidates: list[str] = []
@@ -932,46 +990,14 @@ class ImageSearchWindow:
                 return path
         return None
 
-    def _font_install_status(self, metadata: dict[str, object]) -> str:
-        sha256 = str(metadata.get("sha256") or "")
-        if not sha256:
-            face_id = str(metadata.get("face_id") or "")
-            sha256 = face_id.split(":", 1)[0]
-        system_dirs = [Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"]
-        local_data = os.environ.get("LOCALAPPDATA")
-        if local_data:
-            system_dirs.append(
-                Path(local_data) / "Microsoft" / "Windows" / "Fonts"
-            )
-
-        import hashlib
-
-        for directory in system_dirs:
-            if not directory.is_dir():
-                continue
-            for path in directory.rglob("*"):
-                if path.suffix.lower() not in {".ttf", ".otf", ".ttc", ".otc"}:
-                    continue
-                try:
-                    with path.open("rb") as stream:
-                        digest = hashlib.sha256()
-                        while chunk := stream.read(1024 * 1024):
-                            digest.update(chunk)
-                    if sha256 and digest.hexdigest().lower() == sha256.lower():
-                        return "Встановлено"
-                except OSError:
-                    continue
-                family = str(metadata.get("family") or "").casefold()
-                if family and family in path.stem.casefold():
-                    return "Є схожий шрифт"
-        return "Не встановлено"
-
     def _show_selected_font(self) -> None:
         if self.preview_font_path is None:
             return
         try:
-            subprocess.Popen(
-                ["explorer.exe", "/select,", str(self.preview_font_path.resolve())],
+            path = str(self.preview_font_path.resolve())
+            subprocess.run(
+                ["explorer.exe", "/select,", path],
+                check=False,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
         except OSError as exc:
@@ -979,59 +1005,22 @@ class ImageSearchWindow:
                 "Не вдалося відкрити Провідник", str(exc), parent=self.window
             )
 
-    def _open_selected_font(self) -> None:
-        if self.preview_font_path is None:
-            return
-        try:
-            os.startfile(str(self.preview_font_path.resolve()))
-        except (OSError, AttributeError) as exc:
-            messagebox.showerror(
-                "Не вдалося відкрити шрифт", str(exc), parent=self.window
-            )
-
-    def _draw_similarity_scale(self) -> None:
-        if not hasattr(self, "similarity_scale"):
-            return
-        canvas = self.similarity_scale
-        canvas.delete("all")
-        width = max(1, canvas.winfo_width())
-        colors = similarity_colors()
-        grade = getattr(self, "selected_similarity_grade", 0)
-        gap = 3
-        segment_width = max(1, (width - gap * 10) // 9)
-
-        for index, color in enumerate(colors, start=1):
-            x1 = gap + (index - 1) * (segment_width + gap)
-            x2 = x1 + segment_width
-            if index <= grade:
-                if index <= 3:
-                    fill = ("#b71c1c", "#c62828", "#ef5350")[index - 1]
-                elif index <= 6:
-                    fill = ("#fb8c00", "#ff9800", "#fbc02d")[index - 4]
-                else:
-                    fill = ("#66bb6a", "#43a047", "#2e7d32")[index - 7]
-            else:
-                fill = "#e2e5e9"
-            canvas.create_rectangle(
-                x1,
-                3,
-                x2,
-                15,
-                fill=fill,
-                outline="",
-            )
-
     def _open_text_preview(self) -> None:
         if self.preview_font_path is None:
             return
         dialog = tk.Toplevel(self.window)
-        dialog.title("Перевірка текстом")
+        dialog.title(f"Перевірка текстом — {self.preview_font_name}")
         dialog.geometry("620x260")
         dialog.transient(self.window)
         dialog.resizable(False, False)
 
         main = ttk.Frame(dialog, padding=12)
         main.pack(fill="both", expand=True)
+        ttk.Label(
+            main,
+            text=f"Шрифт: {self.preview_font_name}",
+            font=("Segoe UI", 10, "bold"),
+        ).pack(anchor="w", pady=(0, 8))
         ttk.Label(main, text="Текст").pack(anchor="w")
         text_var = tk.StringVar(value="Привіт")
         text_entry = ttk.Entry(main, textvariable=text_var)
@@ -1094,3 +1083,4 @@ class ImageSearchWindow:
         size_var.trace_add("write", update_preview)
         preview_canvas.bind("<Configure>", update_preview)
         text_entry.focus_set()
+        dialog.after_idle(update_preview)

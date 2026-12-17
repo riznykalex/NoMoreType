@@ -22,6 +22,8 @@ from letter_database import (
     RENDER_VERSION,
     build_letter_bases,
     letter_directory,
+    UKRAINIAN_LOWERCASE,
+    UKRAINIAN_UPPERCASE,
 )
 from image_search_gui import ImageSearchWindow
 
@@ -50,7 +52,8 @@ class FontScannerGUI:
     def __init__(self, root: tk.Tk | tk.Toplevel) -> None:
         self.root = root
         self.root.title("Бібліотека шрифтів")
-        self.root.minsize(900, 600)
+        self.root.geometry("1100x900")
+        self.root.minsize(1100, 900)
         self.process: subprocess.Popen[str] | None = None
         self.output_queue: queue.Queue[tuple[str, object]] = queue.Queue()
 
@@ -145,25 +148,36 @@ class FontScannerGUI:
             actions, text="Відкрити папку результатів", command=self.open_output
         )
         self.open_button.pack(side="right")
-        self.letter_builder_button = ttk.Button(
-            actions,
-            text="Побудова баз літер...",
-            command=self.open_letter_builder,
-        )
-        self.letter_builder_button.pack(side="left", padx=(8, 0))
-        self.image_search_button = ttk.Button(
-            actions,
-            text="Пошук за зображенням...",
-            command=self.open_image_search,
-        )
-        self.image_search_button.pack(side="left", padx=(8, 0))
 
         log_frame = ttk.LabelFrame(main, text="Хід виконання", padding=8)
-        log_frame.pack(fill="both", expand=True)
+        log_frame.pack(fill="x")
+        self.log_expanded = tk.BooleanVar(value=False)
+        log_toggle = ttk.Checkbutton(
+            log_frame,
+            text="Показати журнал",
+            variable=self.log_expanded,
+            command=lambda: self._toggle_operation_log(log_frame),
+        )
+        log_toggle.pack(anchor="w")
+        self.operation_log_frame = log_frame
         self.log = scrolledtext.ScrolledText(
             log_frame, height=16, wrap="word", state="disabled"
         )
-        self.log.pack(fill="both", expand=True)
+
+        self.builder_frame = ttk.LabelFrame(main, text="Символи та побудова баз", padding=8)
+        self.builder_frame.pack(fill="both", expand=True, pady=(8, 0))
+        self.builder = LetterBaseBuilderWindow(
+            self.root,
+            DEFAULT_OUTPUT_ROOT,
+            embedded=self.builder_frame,
+        )
+        self.out_var.trace_add(
+            "write",
+            lambda *_: (
+                self.builder.output_var.set(self.out_var.get()),
+                self.builder._refresh_statuses(),
+            ),
+        )
 
     def add_sources(self) -> None:
         folder = filedialog.askdirectory(title="Оберіть папку з шрифтами")
@@ -225,6 +239,12 @@ class FontScannerGUI:
         self.log.see("end")
         self.log.configure(state="disabled")
 
+    def _toggle_operation_log(self, frame: ttk.LabelFrame) -> None:
+        if self.log_expanded.get():
+            self.log.pack(fill="both", expand=True, pady=(6, 0))
+        else:
+            self.log.pack_forget()
+
     def set_running(self, running: bool) -> None:
         state = "disabled" if running else "normal"
         for button in (
@@ -232,8 +252,6 @@ class FontScannerGUI:
             self.remove_button,
             self.clear_button,
             self.out_browse,
-            self.letter_builder_button,
-            self.image_search_button,
         ):
             button.configure(state=state)
         self.out_entry.configure(state="disabled" if running else "normal")
@@ -347,19 +365,24 @@ class LetterBaseBuilderWindow:
         output_root: Path,
         selected_character: str | None = None,
         on_complete: Callable[[], None] | None = None,
+        embedded: ttk.Frame | None = None,
     ) -> None:
-        self.window = tk.Toplevel(parent)
-        self.window.title("Бібліотека шрифтів")
-        self.window.geometry("900x760")
-        self.window.minsize(760, 620)
+        self.embedded = embedded
+        if embedded is None:
+            self.window = tk.Toplevel(parent)
+            self.window.title("Бібліотека шрифтів")
+            self.window.geometry("900x760")
+            self.window.minsize(760, 620)
+        else:
+            self.window = embedded
         self.output_queue: queue.Queue[tuple[str, object]] = queue.Queue()
         self.cancel_event = threading.Event()
         self.running = False
         self.close_when_done = False
         self.on_complete = on_complete
         self.letter_vars: dict[str, tk.BooleanVar] = {}
-        self.letter_checks: dict[str, ttk.Checkbutton] = {}
-        self.letter_widgets: list[ttk.Checkbutton] = []
+        self.letter_checks: dict[str, tk.Button] = {}
+        self.letter_widgets: list[tk.Button] = []
         self.selection_buttons: list[ttk.Button] = []
         self.letter_style = ttk.Style(self.window)
         self.letter_style.configure("LetterBaseMissing.TCheckbutton", foreground="#b00020")
@@ -376,13 +399,51 @@ class LetterBaseBuilderWindow:
         self._build_ui()
         if selected_character in self.letter_vars:
             self.letter_vars[selected_character].set(True)
-        self.window.protocol("WM_DELETE_WINDOW", self._on_close)
+        if self.embedded is None:
+            self.window.protocol("WM_DELETE_WINDOW", self._on_close)
         self._refresh_statuses()
         self._poll_output()
 
     def _build_ui(self) -> None:
-        main = ttk.Frame(self.window, padding=12)
-        main.pack(fill="both", expand=True)
+        self.scroll_canvas = tk.Canvas(
+            self.window,
+            borderwidth=0,
+            highlightthickness=0,
+        )
+        self.builder_scrollbar = ttk.Scrollbar(
+            self.window,
+            orient="vertical",
+            command=self.scroll_canvas.yview,
+        )
+        self.scroll_canvas.configure(yscrollcommand=self.builder_scrollbar.set)
+        self.builder_scrollbar.pack(side="right", fill="y")
+        self.scroll_canvas.pack(side="left", fill="both", expand=True)
+        main = ttk.Frame(self.scroll_canvas, padding=12)
+        self.scroll_window = self.scroll_canvas.create_window(
+            (0, 0),
+            window=main,
+            anchor="nw",
+        )
+        main.bind(
+            "<Configure>",
+            lambda event: self.scroll_canvas.configure(
+                scrollregion=self.scroll_canvas.bbox("all")
+            ),
+        )
+        self.scroll_canvas.bind(
+            "<Configure>",
+            lambda event: self.scroll_canvas.itemconfigure(
+                self.scroll_window,
+                width=event.width,
+            ),
+        )
+        self.scroll_canvas.bind_all(
+            "<MouseWheel>",
+            lambda event: self.scroll_canvas.yview_scroll(
+                int(-1 * (event.delta / 120)),
+                "units",
+            ),
+        )
 
         ttk.Label(
             main,
@@ -425,18 +486,18 @@ class LetterBaseBuilderWindow:
             ttk.Button(controls, text="Усі", command=self._select_all_characters),
             ttk.Button(controls, text="Усі великі", command=self._select_upper),
             ttk.Button(controls, text="Усі малі", command=self._select_lower),
-            ttk.Button(controls, text="Зняти вибір", command=self._clear_selection),
         ])
         for index, button in enumerate(self.selection_buttons):
             button.pack(side="left", padx=(6, 0) if index else 0)
         self.selection_label = ttk.Label(controls)
         self.selection_label.pack(side="right")
 
-        self.tabs = ttk.Notebook(main)
-        self.tabs.pack(fill="x")
-        self._add_letter_tab("Великі літери", CYRILLIC_UPPERCASE)
-        self._add_letter_tab("Малі літери", CYRILLIC_LOWERCASE)
-        self._add_letter_tab("Цифри", tuple("0123456789"))
+        self.character_grid = ttk.Frame(main)
+        self.character_grid.pack(fill="x", pady=(4, 4))
+        self._character_grid_row = 0
+        self._add_letter_grid("Великі літери", UKRAINIAN_UPPERCASE)
+        self._add_letter_grid("Малі літери", UKRAINIAN_LOWERCASE)
+        self._add_letter_grid("Цифри", tuple("0123456789"))
         for variable in self.letter_vars.values():
             variable.trace_add("write", self._update_selection_count)
         self._update_selection_count()
@@ -461,10 +522,17 @@ class LetterBaseBuilderWindow:
         self.progress_label.pack(anchor="w")
         self.progress = ttk.Progressbar(progress_frame, mode="indeterminate")
         self.progress.pack(fill="x", pady=(5, 8))
+        self.log_expanded = tk.BooleanVar(value=False)
+        self.log_toggle = ttk.Checkbutton(
+            progress_frame,
+            text="Показати хід виконання",
+            variable=self.log_expanded,
+            command=self._toggle_builder_log,
+        )
+        self.log_toggle.pack(anchor="w")
         self.log = scrolledtext.ScrolledText(
             progress_frame, height=8, wrap="word", state="disabled"
         )
-        self.log.pack(fill="both", expand=True)
 
     def _path_row(
         self,
@@ -484,24 +552,54 @@ class LetterBaseBuilderWindow:
         self.path_buttons.append(button)
         return entry
 
-    def _add_letter_tab(self, title: str, letters: tuple[str, ...]) -> None:
-        frame = ttk.Frame(self.tabs, padding=8)
-        self.tabs.add(frame, text=title)
-        columns = 8
+    def _add_letter_grid(self, title: str, letters: tuple[str, ...]) -> None:
+        start_row = getattr(self, "_character_grid_row", 0)
+        ttk.Label(
+            self.character_grid,
+            text=title,
+        ).grid(row=start_row, column=0, columnspan=12, sticky="w", pady=(4, 2))
+        columns = 12
         for index, letter in enumerate(letters):
-            cell = ttk.Frame(frame, padding=3)
-            cell.grid(row=index // columns, column=index % columns, sticky="nsew")
-            variable = tk.BooleanVar(value=letter == "Я")
+            variable = tk.BooleanVar(value=False)
             self.letter_vars[letter] = variable
-            check = ttk.Checkbutton(
-                cell,
+            button = tk.Button(
+                self.character_grid,
                 text=letter,
-                variable=variable,
-                style="LetterBaseMissing.TCheckbutton",
+                width=3,
+                height=1,
+                relief="flat",
+                borderwidth=1,
+                background="#ffffff",
+                foreground="#111111",
+                activebackground="#dff4e5",
+                command=lambda character=letter: self._toggle_letter(character),
             )
-            check.pack(anchor="w")
-            self.letter_widgets.append(check)
-            self.letter_checks[letter] = check
+            button.grid(
+                row=start_row + 1 + index // columns,
+                column=index % columns,
+                padx=1,
+                pady=1,
+                sticky="n",
+            )
+            variable.trace_add(
+                "write",
+                lambda *_args, character=letter: self._update_letter_cell(character),
+            )
+            self.letter_widgets.append(button)
+            self.letter_checks[letter] = button
+        rows = (len(letters) + columns - 1) // columns
+        self._character_grid_row = start_row + 1 + rows + 1
+
+    def _toggle_letter(self, letter: str) -> None:
+        variable = self.letter_vars[letter]
+        variable.set(not variable.get())
+
+    def _update_letter_cell(self, letter: str) -> None:
+        button = self.letter_checks[letter]
+        if self.letter_vars[letter].get():
+            button.configure(relief="sunken", borderwidth=2)
+        else:
+            button.configure(relief="flat", borderwidth=1)
 
     def _browse_catalog(self) -> None:
         path = filedialog.askopenfilename(
@@ -531,11 +629,11 @@ class LetterBaseBuilderWindow:
             self._refresh_statuses()
 
     def _select_upper(self) -> None:
-        for letter in CYRILLIC_UPPERCASE:
+        for letter in UKRAINIAN_UPPERCASE:
             self.letter_vars[letter].set(True)
 
     def _select_lower(self) -> None:
-        for letter in CYRILLIC_LOWERCASE:
+        for letter in UKRAINIAN_LOWERCASE:
             self.letter_vars[letter].set(True)
 
     def _select_recommended(self) -> None:
@@ -557,20 +655,20 @@ class LetterBaseBuilderWindow:
 
     def _refresh_statuses(self) -> None:
         output_root = Path(self.output_var.get().strip()).expanduser()
-        for letter, check in self.letter_checks.items():
+        for letter, button in self.letter_checks.items():
             info_path = (
                 output_root / "letters" / letter_directory(letter) / "letter.json"
             )
             if not info_path.is_file():
-                check.configure(style="LetterBaseMissing.TCheckbutton")
+                button.configure(background="#ffffff", foreground="#111111")
                 continue
             try:
                 info = json.loads(info_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
-                check.configure(style="LetterBaseMissing.TCheckbutton")
+                button.configure(background="#ffffff", foreground="#111111")
                 continue
             if not isinstance(info, dict):
-                check.configure(style="LetterBaseMissing.TCheckbutton")
+                button.configure(background="#ffffff", foreground="#111111")
                 continue
 
             base_files = (
@@ -584,16 +682,15 @@ class LetterBaseBuilderWindow:
                 or info.get("feature_ver") != FEATURE_VERSION
                 or not all(path.is_file() for path in base_files)
             ):
-                style = "LetterBaseMissing.TCheckbutton"
+                button.configure(background="#ffffff", foreground="#111111")
             elif (
                 info.get("state") in {"ready", "partial"}
                 and isinstance(info.get("n_faces"), int)
                 and info["n_faces"] > 0
             ):
-                style = "LetterBasePresent.TCheckbutton"
+                button.configure(background="#167d3a", foreground="#ffffff")
             else:
-                style = "LetterBaseMissing.TCheckbutton"
-            check.configure(style=style)
+                button.configure(background="#ffffff", foreground="#111111")
 
     def _set_running(self, running: bool) -> None:
         self.running = running
@@ -619,6 +716,12 @@ class LetterBaseBuilderWindow:
         self.log.insert("end", text + "\n")
         self.log.see("end")
         self.log.configure(state="disabled")
+
+    def _toggle_builder_log(self) -> None:
+        if self.log_expanded.get():
+            self.log.pack(fill="both", expand=True, pady=(6, 0))
+        else:
+            self.log.pack_forget()
 
     def _start_build(self) -> None:
         selected = [
@@ -725,7 +828,7 @@ class LetterBaseBuilderWindow:
                     )
         except queue.Empty:
             pass
-        if self.close_when_done and not self.running:
+        if self.embedded is None and self.close_when_done and not self.running:
             self.window.destroy()
             return
         self.window.after(100, self._poll_output)

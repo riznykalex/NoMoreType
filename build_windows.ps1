@@ -19,7 +19,7 @@ if ($LASTEXITCODE -ne 0) {
 & $PythonExe -m PyInstaller `
     --noconfirm `
     --clean `
-    --windowed `
+    --console `
     --name NoMoreType `
     --distpath (Join-Path $BuildRoot "dist") `
     --workpath (Join-Path $BuildRoot "work_gui") `
